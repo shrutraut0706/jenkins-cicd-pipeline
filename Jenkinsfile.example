@@ -1,0 +1,145 @@
+pipeline {
+    agent any
+    
+    parameters {
+        string(name: 'GIT_BRANCH', defaultValue: 'main', description: 'Git branch to build')
+        choice(name: 'ENVIRONMENT', choices: ['dev', 'staging', 'production'], description: 'Target environment')
+        booleanParam(name: 'SKIP_TESTS', defaultValue: false, description: 'Skip running tests')
+    }
+    
+    environment {
+        DOCKER_REGISTRY = credentials('docker-registry-url')
+        DOCKER_CREDENTIALS = credentials('docker-registry-credentials')
+        SONAR_HOST_URL = 'http://sonar.company.com'
+        SONAR_LOGIN = credentials('sonar-token')
+        SLACK_WEBHOOK = credentials('slack-webhook-url')
+    }
+    
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '50'))
+        timeout(time: 1, unit: 'HOURS')
+        timestamps()
+        ansiColor('xterm')
+    }
+    
+    stages {
+        stage('Checkout') {
+            steps {
+                echo "Checking out branch: ${params.GIT_BRANCH}"
+                checkout([$class: 'GitSCM',
+                    branches: [[name: "${params.GIT_BRANCH}"]],
+                    userRemoteConfigs: [[url: 'https://github.com/mycompany/myapp.git']]
+                ])
+            }
+        }
+        
+        stage('Build') {
+            steps {
+                echo 'Building application...'
+                sh 'npm install'
+                sh 'npm run build'
+            }
+        }
+        
+        stage('Unit Tests') {
+            when {
+                expression { params.SKIP_TESTS == false }
+            }
+            steps {
+                echo 'Running unit tests...'
+                sh 'npm run test:unit'
+            }
+            post {
+                always {
+                    junit 'test-results/unit/**/*.xml'
+                }
+            }
+        }
+        
+        stage('Code Quality') {
+            steps {
+                echo 'Running SonarQube analysis...'
+                sh '''
+                    sonar-scanner \
+                        -Dsonar.projectKey=myapp \
+                        -Dsonar.sources=. \
+                        -Dsonar.host.url=${SONAR_HOST_URL} \
+                        -Dsonar.login=${SONAR_LOGIN}
+                '''
+            }
+        }
+        
+        stage('Build Docker Image') {
+            steps {
+                echo "Building Docker image..."
+                sh '''
+                    docker build -t ${DOCKER_REGISTRY}/myapp:${BUILD_NUMBER} .
+                    docker tag ${DOCKER_REGISTRY}/myapp:${BUILD_NUMBER} ${DOCKER_REGISTRY}/myapp:latest
+                '''
+            }
+        }
+        
+        stage('Push to Registry') {
+            steps {
+                echo "Pushing image to Docker registry..."
+                sh '''
+                    echo ${DOCKER_CREDENTIALS_PSW} | docker login -u ${DOCKER_CREDENTIALS_USR} --password-stdin ${DOCKER_REGISTRY}
+                    docker push ${DOCKER_REGISTRY}/myapp:${BUILD_NUMBER}
+                    docker push ${DOCKER_REGISTRY}/myapp:latest
+                '''
+            }
+        }
+        
+        stage('Deploy') {
+            steps {
+                echo "Deploying to ${params.ENVIRONMENT}..."
+                sh './scripts/deploy.sh ${params.ENVIRONMENT} ${BUILD_NUMBER}'
+            }
+        }
+        
+        stage('Integration Tests') {
+            steps {
+                echo 'Running integration tests...'
+                sh 'npm run test:integration'
+            }
+            post {
+                always {
+                    junit 'test-results/integration/**/*.xml'
+                }
+            }
+        }
+        
+        stage('Approval for Production') {
+            when {
+                expression { params.ENVIRONMENT == 'production' }
+            }
+            steps {
+                input message: 'Approve deployment to production?', ok: 'Deploy'
+            }
+        }
+    }
+    
+    post {
+        always {
+            echo 'Cleanup and notifications...'
+            sh 'docker logout ${DOCKER_REGISTRY}'
+            cleanWs()
+        }
+        success {
+            echo '✅ Pipeline succeeded'
+            sh '''
+                curl -X POST ${SLACK_WEBHOOK} \
+                    -H 'Content-Type: application/json' \
+                    -d "{\"text\":\"✅ Build #${BUILD_NUMBER} deployed successfully to ${ENVIRONMENT}\"}"
+            '''
+        }
+        failure {
+            echo '❌ Pipeline failed'
+            sh '''
+                curl -X POST ${SLACK_WEBHOOK} \
+                    -H 'Content-Type: application/json' \
+                    -d "{\"text\":\"❌ Build #${BUILD_NUMBER} failed\"}"
+            '''
+        }
+    }
+}

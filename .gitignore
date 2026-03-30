@@ -1,0 +1,58 @@
+# Jenkins .gitignore
+
+# Jenkins
+jenkins_home/
+jobs/
+builds/
+.jenkins/
+credentials.xml
+secrets/
+
+# Groovy
+*.class
+*.jar
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+temp/
+*.bak
+
+# Environment files
+.env
+.env.local
+
+# Sensitive data
+*.key
+*.pem
+credentials/
+secrets/
+tokens.txt
+api-key.txt
+
+# Build artifacts
+build/
+dist/
+target/
+*.o
+*.a
